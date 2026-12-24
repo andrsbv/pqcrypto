@@ -9,11 +9,12 @@ from hmac import compare_digest
 
 import pytest
 
+from pqcrypto import InvalidSignatureError
 from pqcrypto.kem import ml_kem_768, ml_kem_1024
 from pqcrypto.sign import ml_dsa_44, ml_dsa_65, ml_dsa_87
 
 pytest.importorskip("cryptography", minversion="50")
-from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem
 
 
@@ -52,14 +53,25 @@ def test_ml_kem_interop(kem, private_key, public_key):
     ],
     ids=["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"],
 )
-@pytest.mark.parametrize("context", [None, b"release-manifest"])
+@pytest.mark.parametrize(
+    "context",
+    # 253 bytes is the longest context supported by pqcrypto 1.0.0 (#24).
+    [None, b"release-manifest", b"\x00" + b"\xff" * 252],
+    ids=["default", "manifest", "binary-253"],
+)
 def test_ml_dsa_interop(dsa, private_key, public_key, context):
     message = b"release\x00v1"
+    other = context[:-1] + b"!" if context else b"!"
     signer = _generate(private_key)
     pk = signer.public_key().public_bytes_raw()
     signature = signer.sign(message, context)
     assert dsa.verify(pk, message, signature, context) is None
+    with pytest.raises(InvalidSignatureError):
+        dsa.verify(pk, message, signature, other)
 
     pk, sk = dsa.keygen()
     signature = dsa.sign(sk, message, context)
-    public_key.from_public_bytes(pk).verify(signature, message, context)
+    verifier = public_key.from_public_bytes(pk)
+    verifier.verify(signature, message, context)
+    with pytest.raises(InvalidSignature):
+        verifier.verify(signature, message, other)
